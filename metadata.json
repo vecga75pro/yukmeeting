@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Booking Ruang Rapat & Akun Zoom — BTP Surabaya",
+  "description": "Aplikasi internal Balai Teknik Perkeretaapian Kelas I Surabaya untuk peminjaman ruang rapat fisik dan akun Zoom terpusat, bebas bentrok ganda, dengan agen AI concierge berpagar pengaman.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
