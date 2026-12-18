@@ -28,7 +28,9 @@ import {
   type DatabaseState,
 } from './seedData';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'btp_data')
+  : path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'btp_booking_state.json');
 
 export class BookingRepository {
