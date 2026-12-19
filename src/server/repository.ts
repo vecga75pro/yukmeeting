@@ -28,7 +28,13 @@ import {
   type DatabaseState,
 } from './seedData';
 
-const DATA_DIR = process.env.VERCEL
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.LAMBDA_TASK_ROOT,
+);
+const DATA_DIR = IS_SERVERLESS
   ? path.join('/tmp', 'btp_data')
   : path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'btp_booking_state.json');
@@ -42,7 +48,11 @@ export class BookingRepository {
       adminWhatsapp: process.env.ADMIN_WHATSAPP_NUMBER || DEFAULT_CONFIG.adminWhatsapp,
     };
     this.state = this.loadOrSeed(defaultCfg);
-    this.releaseExpiredHolds();
+    try {
+      this.releaseExpiredHolds();
+    } catch (err) {
+      console.warn('[BTP Repo] Lewati auto-release saat startup:', err instanceof Error ? err.message : err);
+    }
   }
 
   private loadOrSeed(defaultCfg: AppConfig): DatabaseState {
@@ -60,8 +70,8 @@ export class BookingRepository {
           return parsed;
         }
       }
-    } catch {
-      // Fallback to fresh seed if read fails
+    } catch (err) {
+      console.warn('[BTP Repo] Gagal membaca state /tmp, memakai seed memori:', err instanceof Error ? err.message : err);
     }
     const seeded = createSeedState(defaultCfg);
     this.persist(seeded);
@@ -74,8 +84,9 @@ export class BookingRepository {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       fs.writeFileSync(DATA_FILE, JSON.stringify(nextState, null, 2), 'utf-8');
-    } catch {
-      // Ignore write failure in read-only environments
+    } catch (err) {
+      // Tetap lanjut menggunakan state di memori apabila /tmp atau filesystem tidak dapat ditulis
+      console.warn('[BTP Repo] Gagal menulis state ke disk, lanjut mode memori:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -169,17 +180,14 @@ export class BookingRepository {
   }
 
   private getSessionSecret(): string {
-    if (process.env.ADMIN_SESSION_SECRET) {
-      return process.env.ADMIN_SESSION_SECRET;
+    if (process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.trim()) {
+      return process.env.ADMIN_SESSION_SECRET.trim();
     }
-    const envSeed =
-      process.env.GEMINI_API_KEY ||
-      process.env.VERCEL_PROJECT_ID ||
-      process.env.VERCEL_URL;
-    if (envSeed) {
+    const serverlessSeed = process.env.VERCEL_PROJECT_ID || process.env.VERCEL_URL;
+    if (serverlessSeed) {
       return crypto
         .createHash('sha256')
-        .update(`btp-surabaya-session:${envSeed}`)
+        .update(`btp-surabaya-session:${serverlessSeed}`)
         .digest('hex');
     }
     return this.state.sessionSecret || 'btp-surabaya-local-fallback-secret';
@@ -202,20 +210,20 @@ export class BookingRepository {
   }
 
   public verifyAdminToken(token: string | null | undefined): boolean {
-    if (!token || typeof token !== 'string') return false;
-    const parts = token.split('.');
-    if (parts.length !== 2) return false;
-    const [encoded, sig] = parts;
-    const expectedSig = crypto
-      .createHmac('sha256', this.getSessionSecret())
-      .update(encoded)
-      .digest('base64url');
-    const sigBuf = Buffer.from(sig);
-    const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-      return false;
-    }
     try {
+      if (!token || typeof token !== 'string') return false;
+      const parts = token.split('.');
+      if (parts.length !== 2) return false;
+      const [encoded, sig] = parts;
+      const expectedSig = crypto
+        .createHmac('sha256', this.getSessionSecret())
+        .update(encoded)
+        .digest('base64url');
+      const sigBuf = Buffer.from(sig);
+      const expBuf = Buffer.from(expectedSig);
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return false;
+      }
       const payload = JSON.parse(
         Buffer.from(encoded, 'base64url').toString('utf-8'),
       ) as {

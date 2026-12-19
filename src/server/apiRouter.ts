@@ -89,33 +89,68 @@ function parseResource(val: string | null): ResourceType {
   return 'RUANG_RAPAT';
 }
 
+function resolveNormalizedApiPath(
+  req: IncomingMessage & { url?: string; originalUrl?: string },
+): { pathname: string; searchParams: URLSearchParams } {
+  const rawUrl = req.originalUrl || req.url || '/';
+  const parsed = new URL(rawUrl, 'http://localhost');
+  const rewrittenPath = parsed.searchParams.get('__path');
+
+  let candidatePath = parsed.pathname;
+  if (rewrittenPath !== null) {
+    parsed.searchParams.delete('__path');
+    const stripped = rewrittenPath
+      .replace(/^\/+/, '')
+      .replace(/^api(?:\/+|$)/, '');
+    candidatePath = stripped ? `/api/${stripped}` : '/api';
+  } else if (
+    candidatePath === '/api/index' ||
+    candidatePath === '/api/index.mjs'
+  ) {
+    const headerPath =
+      getHeaderString(req, 'x-vercel-original-path') ||
+      getHeaderString(req, 'x-invoke-path') ||
+      getHeaderString(req, 'x-matched-path');
+    if (
+      headerPath &&
+      !headerPath.startsWith('/api/index') &&
+      headerPath !== '/api'
+    ) {
+      candidatePath = headerPath.split('?')[0];
+    } else {
+      candidatePath = '/api/health';
+    }
+  }
+
+  if (candidatePath.length > 1 && candidatePath.endsWith('/')) {
+    candidatePath = candidatePath.slice(0, -1);
+  }
+
+  if (candidatePath === '/' || candidatePath === '') {
+    candidatePath = '/api/health';
+  } else if (candidatePath !== '/api' && !candidatePath.startsWith('/api/')) {
+    candidatePath = `/api${candidatePath.startsWith('/') ? '' : '/'}${candidatePath}`;
+  }
+
+  return { pathname: candidatePath, searchParams: parsed.searchParams };
+}
+
 export async function handleApiRequest(
-  req: IncomingMessage & { url?: string; body?: unknown },
+  req: IncomingMessage & { url?: string; originalUrl?: string; body?: unknown },
   res: ServerResponse,
 ): Promise<void> {
-  try {
-    const repo = getSharedRepository();
-    const method = (req.method || 'GET').toUpperCase();
+  const method = (req.method || 'GET').toUpperCase();
+  let resolvedPath = '/';
 
-    const rawUrl = (req as { originalUrl?: string }).originalUrl || req.url || '/';
-    const parsed = new URL(rawUrl, 'http://localhost');
-    const rewrittenPath = parsed.searchParams.get('__path');
-    let pathname = parsed.pathname;
-    if (rewrittenPath !== null) {
-      parsed.searchParams.delete('__path');
-      const cleanPath = rewrittenPath.replace(/^\/+/, '');
-      pathname = cleanPath ? `/api/${cleanPath}` : '/api';
-    }
-    if (pathname.length > 1 && pathname.endsWith('/')) {
-      pathname = pathname.slice(0, -1);
-    }
+  try {
+    const { pathname, searchParams } = resolveNormalizedApiPath(req);
+    resolvedPath = pathname;
+    const repo = getSharedRepository();
 
     const extractAdminToken = (): string | null => {
       const token = getHeaderString(req, 'x-admin-token');
-      if (token && repo.verifyAdminToken(token)) {
-        return token;
-      }
-      return null;
+      if (!token) return null;
+      return repo.verifyAdminToken(token) ? token : null;
     };
 
     const resolveRole = (): UserRole => (extractAdminToken() ? 'ADMIN' : 'USER');
@@ -130,7 +165,7 @@ export async function handleApiRequest(
       return true;
     };
 
-    // --- Admin Auth Routes ---
+    // --- Admin Auth Routes (memakai ADMIN_SESSION_SECRET / verifikasi login) ---
     if (method === 'POST' && pathname === '/api/auth/login') {
       try {
         const body = await readJsonBody(req);
@@ -145,6 +180,7 @@ export async function handleApiRequest(
           sendJson(res, err.statusCode, { error: err.message });
           return;
         }
+        console.error('[BTP Auth Login Error]', err instanceof Error ? err.message : err);
         sendJson(res, 500, { error: 'Gagal memproses login Admin.' });
       }
       return;
@@ -184,12 +220,13 @@ export async function handleApiRequest(
           sendJson(res, err.statusCode, { error: err.message });
           return;
         }
+        console.error('[BTP Auth Credentials Error]', err instanceof Error ? err.message : err);
         sendJson(res, 500, { error: 'Gagal memperbarui kredensial Admin.' });
       }
       return;
     }
 
-    // --- Health & Config ---
+    // --- Health & Public Config (bebas pengecekan GEMINI_API_KEY & ADMIN_SESSION_SECRET) ---
     if (method === 'GET' && (pathname === '/api/health' || pathname === '/api')) {
       const released = repo.releaseExpiredHolds();
       sendJson(res, 200, {
@@ -217,14 +254,14 @@ export async function handleApiRequest(
       return;
     }
 
-    // --- Availability & Calendar ---
+    // --- Public Availability & Calendar (bebas pengecekan GEMINI_API_KEY & ADMIN_SESSION_SECRET) ---
     if (method === 'GET' && pathname === '/api/availability') {
-      const date = String(parsed.searchParams.get('date') || '');
+      const date = String(searchParams.get('date') || '');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         sendJson(res, 400, { error: 'Parameter date wajib berformat YYYY-MM-DD.' });
         return;
       }
-      const resourceType = parseResource(parsed.searchParams.get('resourceType'));
+      const resourceType = parseResource(searchParams.get('resourceType'));
       const role = resolveRole();
       const summary = repo.getDayAvailability(date, resourceType, role);
       sendJson(res, 200, { availability: summary, config: repo.getConfig() });
@@ -232,8 +269,8 @@ export async function handleApiRequest(
     }
 
     if (method === 'GET' && pathname === '/api/availability/range') {
-      const datesParam = String(parsed.searchParams.get('dates') || '');
-      const resourceType = parseResource(parsed.searchParams.get('resourceType'));
+      const datesParam = String(searchParams.get('dates') || '');
+      const resourceType = parseResource(searchParams.get('resourceType'));
       const role = resolveRole();
       const dates = datesParam
         .split(',')
@@ -262,6 +299,7 @@ export async function handleApiRequest(
           sendJson(res, err.statusCode, { error: err.message });
           return;
         }
+        console.error('[BTP Create Booking Error]', err instanceof Error ? err.message : err);
         sendJson(res, 500, {
           error:
             'Validasi server gagal. Sesuai prinsip fail-safe, pengajuan tidak diproses.',
@@ -308,6 +346,7 @@ export async function handleApiRequest(
           sendJson(res, err.statusCode, { error: err.message });
           return;
         }
+        console.error('[BTP Booking Action Error]', err instanceof Error ? err.message : err);
         sendJson(res, 500, { error: 'Gagal memproses pembaruan status pemesanan.' });
       }
       return;
@@ -327,7 +366,7 @@ export async function handleApiRequest(
       return;
     }
 
-    // --- Guardrailed AI Concierge ---
+    // --- Guardrailed AI Concierge (hanya di sini GEMINI_API_KEY dicek) ---
     if (method === 'POST' && pathname === '/api/ai-concierge') {
       try {
         const body = await readJsonBody(req);
@@ -345,6 +384,7 @@ export async function handleApiRequest(
           err instanceof Error
             ? err.message
             : 'Gagal menghubungi layanan Agen AI.';
+        console.error('[BTP AI Concierge Error]', message);
         sendJson(res, 502, { error: message });
       }
       return;
@@ -352,8 +392,14 @@ export async function handleApiRequest(
 
     sendJson(res, 404, { error: `Endpoint tidak ditemukan: ${method} ${pathname}` });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error('[BTP API Error]', err);
-    sendJson(res, 500, { error: `Kesalahan server: ${msg}` });
+    const safeMsg = err instanceof Error ? err.message : 'Kesalahan internal tidak terduga';
+    console.error('[BTP API Unhandled Error]', {
+      method,
+      path: resolvedPath,
+      error: err instanceof Error ? err.stack || err.message : String(err),
+    });
+    sendJson(res, 500, {
+      error: `Terjadi kendala pada server: ${safeMsg}`,
+    });
   }
 }
