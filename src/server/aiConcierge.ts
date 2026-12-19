@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import { addDaysWib, formatWibDateLong } from '../shared/schedule';
 import type { AiConciergeResponse, ResourceType } from '../shared/types';
 import type { BookingRepository } from './repository';
@@ -101,6 +100,7 @@ export async function runAiConcierge(
     );
   }
 
+  const { GoogleGenAI } = await import('@google/genai');
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
