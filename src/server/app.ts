@@ -19,6 +19,20 @@ export function createApiApp(): express.Express {
   const app = express();
   const repo = getSharedRepository();
 
+  app.use((req, res, next) => {
+    try {
+      const hasPreparsedBody =
+        req.method !== 'GET' &&
+        req.method !== 'HEAD' &&
+        req.body !== undefined;
+      if (hasPreparsedBody) {
+        (req as unknown as { _body?: boolean })._body = true;
+      }
+      next();
+    } catch {
+      res.status(400).json({ error: 'Format body permintaan tidak valid.' });
+    }
+  });
   app.use(express.json({ limit: '1mb' }));
 
   const extractAdminToken = (req: express.Request): string | null => {
@@ -282,6 +296,23 @@ export function createApiApp(): express.Express {
       res.status(502).json({ error: message });
     }
   });
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[BTP API Error]', err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: `Kesalahan server internal: ${msg}`,
+        });
+      }
+    },
+  );
 
   return app;
 }

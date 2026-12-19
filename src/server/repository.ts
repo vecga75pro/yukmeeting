@@ -169,12 +169,20 @@ export class BookingRepository {
   }
 
   private getSessionSecret(): string {
-    return (
-      process.env.ADMIN_SESSION_SECRET ||
-      this.state.sessionSecret ||
+    if (process.env.ADMIN_SESSION_SECRET) {
+      return process.env.ADMIN_SESSION_SECRET;
+    }
+    const envSeed =
       process.env.GEMINI_API_KEY ||
-      'btp-surabaya-local-fallback-secret'
-    );
+      process.env.VERCEL_PROJECT_ID ||
+      process.env.VERCEL_URL;
+    if (envSeed) {
+      return crypto
+        .createHash('sha256')
+        .update(`btp-surabaya-session:${envSeed}`)
+        .digest('hex');
+    }
+    return this.state.sessionSecret || 'btp-surabaya-local-fallback-secret';
   }
 
   public createAdminToken(ttlHours: number = 24): string {
