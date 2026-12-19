@@ -4,11 +4,11 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/api/((?!index(?:\\.mjs)?$).*)",
-      "destination": "/api/index?__path=$1"
+      "source": "/api/(.*)",
+      "destination": "/api?__path=$1"
     },
     {
-      "source": "/((?!api/|assets/).*)",
+      "source": "/((?!api(?:/|$)|assets/).*)",
       "destination": "/index.html"
     }
   ]

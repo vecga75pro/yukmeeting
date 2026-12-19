@@ -104,6 +104,7 @@ function resolveNormalizedApiPath(
       .replace(/^api(?:\/+|$)/, '');
     candidatePath = stripped ? `/api/${stripped}` : '/api';
   } else if (
+    candidatePath === '/api' ||
     candidatePath === '/api/index' ||
     candidatePath === '/api/index.mjs'
   ) {
